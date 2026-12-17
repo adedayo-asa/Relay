@@ -1,0 +1,5 @@
+fastapi
+uvicorn[standard]
+mistralai>=3.12
+python-dotenv
+python-multipart
