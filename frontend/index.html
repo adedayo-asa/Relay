@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0b0f14" />
+    <title>Relay</title>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to live updates</a>
+    <div id="app"></div>
+    <!-- Screen-reader live regions: updates are announced without needing to look -->
+    <div id="sr-polite" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+    <div id="sr-assertive" class="sr-only" aria-live="assertive" aria-atomic="true"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
