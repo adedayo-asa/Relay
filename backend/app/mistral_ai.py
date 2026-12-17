@@ -79,7 +79,9 @@ for an accessibility app used by deaf, blind, neurodivergent and international f
 
 Return ONLY a JSON object with these keys:
 - "action": one of "new_incident", "update", "decision", "ignore"
-    new_incident = a VAR check is starting on a new incident
+    new_incident = a VAR check is starting on a new incident (ONLY when the text explicitly mentions VAR, a check, a review or
+                   the referee being asked to look; a player going down or a referee waving play on is NOT
+                   enough on its own: use "ignore")
     update       = new information about the CURRENT check (stage change or a detail confirmed)
     decision     = the final decision on the CURRENT check is announced
     ignore       = ordinary commentary with nothing for VAR

@@ -47,6 +47,11 @@ async def handle_text(text: str, source: str = "commentary") -> dict:
 
         if action in ("update", "decision") and active is None:
             action = "new_incident" if action == "update" else "ignore"
+        # Only one VAR check runs at a time: a second "new" check while one is open (e.g. the commentary
+        # and a push notification both announcing it) is the same check, so treat it as an update.
+        if action == "new_incident" and active is not None and time.time() - active["created"] < 240:
+            action = "update"
+            result["adds_detail"] = True
 
         if action == "new_incident":
             incident = _create_incident(text, result)
