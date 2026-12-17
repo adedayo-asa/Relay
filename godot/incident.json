@@ -1,0 +1,169 @@
+{
+ "title": "Croatia v Italy, Euro 2024, 51'",
+ "attacking_team": "Croatia",
+ "defending_team": "Italy",
+ "fouler": "Davide Frattesi",
+ "kind": "handball",
+ "penalty_awarded": true,
+ "focus": [
+  106.3,
+  24.5
+ ],
+ "ball_path": [
+  [
+   9.6,
+   55.0
+  ],
+  [
+   12.8,
+   53.5
+  ],
+  [
+   108.0,
+   27.3
+  ],
+  [
+   118.0,
+   35.9
+  ],
+  [
+   106.3,
+   24.5
+  ]
+ ],
+ "players": [
+  {
+   "x": 115.49,
+   "y": 34.19,
+   "team": "defence",
+   "keeper": true,
+   "actor": false
+  },
+  {
+   "x": 114.14,
+   "y": 33.26,
+   "team": "attack",
+   "keeper": false,
+   "actor": false
+  },
+  {
+   "x": 112.12,
+   "y": 36.14,
+   "team": "defence",
+   "keeper": false,
+   "actor": false
+  },
+  {
+   "x": 111.37,
+   "y": 44.21,
+   "team": "defence",
+   "keeper": false,
+   "actor": false
+  },
+  {
+   "x": 111.24,
+   "y": 25.33,
+   "team": "defence",
+   "keeper": false,
+   "actor": false
+  },
+  {
+   "x": 109.9,
+   "y": 34.2,
+   "team": "defence",
+   "keeper": false,
+   "actor": false
+  },
+  {
+   "x": 109.6,
+   "y": 28.23,
+   "team": "attack",
+   "keeper": false,
+   "actor": false
+  },
+  {
+   "x": 107.61,
+   "y": 28.4,
+   "team": "defence",
+   "keeper": false,
+   "actor": false
+  },
+  {
+   "x": 106.66,
+   "y": 54.41,
+   "team": "attack",
+   "keeper": false,
+   "actor": false
+  },
+  {
+   "x": 106.3,
+   "y": 24.5,
+   "team": "defence",
+   "keeper": false,
+   "actor": true
+  },
+  {
+   "x": 106.0,
+   "y": 23.91,
+   "team": "defence",
+   "keeper": false,
+   "actor": false
+  },
+  {
+   "x": 105.05,
+   "y": 22.24,
+   "team": "attack",
+   "keeper": false,
+   "actor": false
+  },
+  {
+   "x": 104.97,
+   "y": 16.45,
+   "team": "attack",
+   "keeper": false,
+   "actor": false
+  },
+  {
+   "x": 102.96,
+   "y": 33.95,
+   "team": "defence",
+   "keeper": false,
+   "actor": false
+  },
+  {
+   "x": 98.99,
+   "y": 38.06,
+   "team": "attack",
+   "keeper": false,
+   "actor": false
+  },
+  {
+   "x": 98.44,
+   "y": 37.27,
+   "team": "defence",
+   "keeper": false,
+   "actor": false
+  },
+  {
+   "x": 96.67,
+   "y": 20.25,
+   "team": "attack",
+   "keeper": false,
+   "actor": false
+  },
+  {
+   "x": 94.22,
+   "y": 31.25,
+   "team": "defence",
+   "keeper": false,
+   "actor": false
+  },
+  {
+   "x": 93.6,
+   "y": 28.53,
+   "team": "attack",
+   "keeper": false,
+   "actor": false
+  }
+ ]
+}

@@ -7,3 +7,5 @@ frontend/dist/
 .DS_Store
 data/statsbomb/raw/
 data/statsbomb/fetch.log
+data/renders/*.png
+godot/.godot/

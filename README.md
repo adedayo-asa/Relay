@@ -2,9 +2,13 @@
 
 **Every fan, in the loop.**
 
-Relay is a mobile web app that keeps every fan informed while VAR is making a decision, whether they're deaf, blind, neurodivergent or don't speak the local language. Fans in the stadium don't get the TV replays, and a deaf fan doesn't hear the referee's announcement. Relay turns live commentary into a clear diagram, the rule being applied, a live status and the decision that every fan can follow in their own way.
+Relay keeps every fan informed while VAR is making a decision, whether they're deaf, blind, neurodivergent or don't speak the local language. Fans in the stadium don't get the TV replays, and a deaf fan doesn't hear the referee's announcement. Relay turns live commentary into a clear diagram, the rule being applied, a live status and the decision that every fan can follow in their own way.
 
 Built at Cottage Clásico ’26 for **Challenge 6: Every Fan Welcome** (Mistral).
+
+It has two parts, both driven by the same live feed:
+- **Relay for phones:** a mobile web app with the live VAR status, a 2D incident diagram, the rule being applied, and accessibility modes.
+- **Relay 3D:** an interactive Godot 4 view of the same incident. Rotate it, zoom in, or take the referee's view.
 
 ## What a fan sees during a VAR check
 
@@ -78,9 +82,9 @@ npm --prefix frontend run dev
 ```
 commentary audio ─► Voxtral ─┐
 typed / live feed text ──────┼─► interpret (Mistral JSON) ─► incident state ─► WebSocket ─► every phone
-demo simulator ──────────────┘                     │
+demo simulator ──────────────┘                     │                          └─► Relay 3D (Godot)
                                                    └─► enrich (Mistral JSON): audio description,
-                                                       easy-read, pitch areas → rules check → 2D diagram
+                                                       easy-read, pitch areas → rules check → 2D diagram / 3D scene
 ```
 
 - `backend/app/pipeline.py`: text → incident updates
@@ -89,8 +93,48 @@ demo simulator ──────────────┘                    
 - `backend/app/templates.py`: checklists, poll options, typical check durations
 - `frontend/src/diagram.ts`: 2D incident diagram
 - `frontend/src/rules.ts`: "The rule in 10 seconds" panels
-- `frontend/src/main.ts`: UI, accessibility behaviour, presenter panel
+- `frontend/src/main.ts`: UI, accessibility behaviour, ops page
+- `godot/main.gd`: Relay 3D (live WebSocket client, animation, real-incident mode)
 
 ## Honesty about data
 
-No free source offers live player positions. Diagrams are **estimated from commentary**, and the app says so, along with every assumption it made. The scene format matches StatsBomb coordinates, so a tracking feed could make them data-accurate later.
+No free source offers live player positions. Live diagrams and live 3D scenes are **estimated from commentary**, and the app says so, along with every assumption it made. The scene format matches StatsBomb coordinates, so a tracking feed could make them data-accurate later.
+
+## Relay 3D (Godot 4)
+
+`godot/` is an interactive 3D view connected to the **same live feed as the phones** (the backend WebSocket).
+
+- **Live mode:** when a VAR check starts from commentary, it takes over the screen. The players involved are highlighted and animated (run, slide tackle, fall, handball), with slow motion at the moment of contact and players kept from passing through each other. The overlay updates live: check → on-field review → referee at the monitor → **decision**, plus the Mistral summary and every assumption. Positions are **estimated from commentary** and labelled that way. Greyed-out players show a typical team shape, not exact positions.
+- **Real-incident mode (`R`):** Croatia v Italy, Euro 2024, 51', a handball by Davide Frattesi, penalty to Croatia. Every player is at the exact position recorded in the **StatsBomb 360 freeze frame**, and the dotted trail is the real ball path from the preceding events. This shows what Relay 3D looks like when it's fed real tracking data.
+
+```bash
+/Applications/Godot.app/Contents/MacOS/Godot --path godot        # backend must be running on :8000
+RELAY_WS=ws://<laptop-ip>:8000/ws /Applications/Godot.app/Contents/MacOS/Godot --path godot   # another machine
+```
+
+| Control | Action |
+|---|---|
+| Drag / scroll (or touch drag / pinch) | Rotate / zoom |
+| `1` `2` `3` `4` | Broadcast, top-down, behind the goal, referee's eye |
+| `Space` | Auto-orbit on/off |
+| `L` / `R` | Live incident / real StatsBomb incident |
+
+Other real incidents: `python -I backend/scripts/extract_incident.py data/statsbomb/raw <match_id> <minute> <handball|foul> godot/incident.json`
+
+**At full scale,** Relay 3D would take the league's live player-tracking feed (the kind already used for TV's 3D offside graphics) instead of commentary estimates, so every live incident would be as accurate as the real-incident mode. A Godot web or mobile export would put it on fans' phones.
+
+## Project layout
+
+| Path | What |
+|---|---|
+| `backend/app/` | FastAPI server, Mistral pipeline, scene spec and rules check, WebSocket feed |
+| `backend/scripts/` | StatsBomb download, incident library, real-incident extraction |
+| `frontend/` | Mobile web app (Vite + TypeScript) |
+| `godot/` | Relay 3D (Godot 4.x, GDScript) |
+| `data/statsbomb/library.json` | 43 real Euro 2024 incidents with player positions (raw downloads are git-ignored) |
+
+## Credits and data
+
+- **Mistral:** Voxtral (speech-to-text), Mistral Small (understanding, writing, translation), Mistral Medium (vision prototype)
+- **StatsBomb open data:** Euro 2024 events and 360 freeze frames, free for non-commercial use under the [StatsBomb user agreement](https://github.com/statsbomb/open-data)
+- Team names in the demo match are illustrative. The real-incident mode uses real Euro 2024 data.
