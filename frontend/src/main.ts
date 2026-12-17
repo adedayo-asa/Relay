@@ -2,6 +2,7 @@ import "./style.css";
 import { HAPTICS, LANGUAGES, announce, buzz, loadPrefs, savePrefs, speak, tr, translateMany } from "./a11y";
 import { renderDiagram, zoneName } from "./diagram";
 import { RULES, ruleStrings } from "./rules";
+import type { RealIncident, View3D } from "./view3d";
 import type { FeedLine, Incident, Prefs, Stage } from "./types";
 
 // ------------------------------------------------------------------ state
@@ -35,6 +36,7 @@ const UI = [
   "VAR check", "Review advised", "Ref at monitor", "Building the replay from the commentary…",
   "How this replay was built", "Assumed", "Confidence: low", "Confidence: medium", "Confidence: high",
   "Built by Mistral from the last 45 seconds of commentary and notifications.",
+  "Explore a real incident in 3D", "Live · estimated from commentary, not tracking data · highlighted: players involved",
   "How this diagram was made", "Describe the incident", "The rule in 10 seconds", "Where", "Play again",
   "Attacking team", "Defending team", "Where VAR is looking", "Diagram of the incident", "goes down",
   "Offside line (second-last defender)", "Goal line", "dribbles", "runs", "passes", "crosses", "shoots",
@@ -59,8 +61,23 @@ app.innerHTML = `
   <main id="main" tabindex="-1">
     <div id="top"></div>
     <section id="diagramWrap" class="card diagram-wrap" hidden>
-      <div class="dhead"><h2 id="dZone"></h2><button id="dReplay" class="ghost">↻ <span id="dReplayLbl"></span></button></div>
+      <div class="dhead"><h2 id="dZone"></h2>
+        <div class="seg" role="group" aria-label="View">
+          <button id="v2d" aria-pressed="true">2D</button><button id="v3d" aria-pressed="false">3D</button>
+        </div>
+      </div>
       <div id="diagramHost"></div>
+      <div id="view3dWrap" hidden>
+        <div id="view3dHost" class="view3d" aria-hidden="true"></div>
+        <div id="v3dBadge" class="v3d-badge"></div>
+        <div class="v3d-controls" role="group" aria-label="3D camera">
+          <button data-cam="1">Broadcast</button><button data-cam="2">Top</button>
+          <button data-cam="3">Behind goal</button><button data-cam="4">Referee</button>
+          <button id="v3dReal">⭐ Real incident</button><button id="v3dLive">● Live</button>
+        </div>
+        <p class="muted small">Drag to rotate · scroll or pinch to zoom</p>
+      </div>
+      <button id="dReplay" class="ghost">↻ <span id="dReplayLbl"></span></button>
       <div class="legend" aria-hidden="true"><span class="lg att"></span><span id="lgAtt"></span><span class="lg def"></span><span id="lgDef"></span><span class="lg zone"></span><span id="lgZone"></span></div>
     </section>
     <div id="bottom"></div>
@@ -72,14 +89,84 @@ const bottom = document.getElementById("bottom")!;
 const diagramWrap = document.getElementById("diagramWrap")!;
 const diagramHost = document.getElementById("diagramHost")!;
 let diagramKey = "";
+let view3d: View3D | null = null;
+let use3d = false;
+let showingReal = false;
+let realIncidents: RealIncident[] = [];
+let realIdx = -1;
+const view3dWrap = document.getElementById("view3dWrap")!;
+const v3dBadge = document.getElementById("v3dBadge")!;
+
+async function set3d(on: boolean) {
+  use3d = on;
+  document.getElementById("v2d")!.setAttribute("aria-pressed", String(!on));
+  document.getElementById("v3d")!.setAttribute("aria-pressed", String(on));
+  diagramHost.hidden = on;
+  document.getElementById("dReplay")!.hidden = on;
+  view3dWrap.hidden = !on;
+  if (on) {
+    if (!view3d) {
+      // Loaded on demand: fans who stay in 2D never download the 3D engine.
+      const { View3D } = await import("./view3d");
+      view3d = new View3D(document.getElementById("view3dHost")!);
+    }
+    view3d.start();
+    diagramKey = "";
+  } else {
+    view3d?.stop();
+  }
+  render();
+}
+
+async function showReal() {
+  if (!realIncidents.length) realIncidents = await fetch("/real-incidents.json").then((r) => r.json());
+  // Each press shows the next real incident (penalties first).
+  realIdx = (realIdx + 1) % realIncidents.length;
+  showingReal = true;
+  if (!use3d) await set3d(true);
+  diagramWrap.hidden = false;
+  const d = realIncidents[realIdx];
+  view3d!.showReal(d);
+  document.getElementById("v3dReal")!.textContent = `⭐ Real incident ${realIdx + 1}/${realIncidents.length} ›`;
+  v3dBadge.textContent = tr(`Real incident · exact positions (StatsBomb 360) · ${d.title}`, prefs.lang);
+  document.getElementById("dZone")!.textContent =
+    `${d.kind === "handball" ? "Handball" : "Foul"}: ${d.fouler} (${d.defending_team}). ${d.penalty_awarded ? "Penalty awarded" : "No penalty"} to ${d.attacking_team}.`;
+}
+
+document.getElementById("v2d")!.addEventListener("click", () => set3d(false));
+document.getElementById("v3d")!.addEventListener("click", () => set3d(true));
+document.getElementById("v3dReal")!.addEventListener("click", () => showReal());
+document.getElementById("v3dLive")!.addEventListener("click", () => {
+  showingReal = false;
+  diagramKey = "";
+  const inc = current();
+  if (inc) updateDiagram(inc, true);
+  render();
+});
+document.querySelectorAll<HTMLButtonElement>("[data-cam]").forEach((b) =>
+  b.addEventListener("click", () => {
+    const presets: Record<string, [number, number, number]> = {
+      "1": [-0.9, 0.42, 24], "2": [0, 1.5, 40], "3": [Math.PI / 2, 0.25, 22], "4": [-Math.PI / 2 + 0.3, 0.12, 14],
+    };
+    view3d?.preset(...presets[b.dataset.cam!]);
+  }),
+);
 
 function updateDiagram(inc: Incident, force = false) {
+  if (use3d && view3d) {
+    view3d.calm = prefs.calm;
+    if (!showingReal) {
+      view3d.showLive(inc.id, inc.scene);
+      v3dBadge.textContent = tr("Live · estimated from commentary, not tracking data · highlighted: players involved", prefs.lang);
+    }
+  }
   const animate = !prefs.calm && !matchMedia("(prefers-reduced-motion: reduce)").matches;
   const k = JSON.stringify([inc.id, inc.scene, prefs.lang, animate, tr("goes down", prefs.lang)]);
   if (!force && k === diagramKey) return;
   diagramKey = k;
   diagramHost.innerHTML = renderDiagram(inc, { animate, tr: (x) => tr(x, prefs.lang) });
   const zone = zoneName((inc as any).spec?.key_zone);
+  if (showingReal) return;
   document.getElementById("dZone")!.textContent = zone ? `${tr("Where", prefs.lang)}: ${tr(zone, prefs.lang)}` : tr("Where", prefs.lang);
   document.getElementById("dReplayLbl")!.textContent = tr("Play again", prefs.lang);
   document.getElementById("lgAtt")!.textContent = tr(inc.team ? `${inc.team} (attacking)` : "Attacking team", prefs.lang);
@@ -158,7 +245,10 @@ function renderInner() {
         <div class="pulse" aria-hidden="true"></div>
         <h1>${T("No VAR checks right now")}</h1>
         <p>${T("We'll buzz you the moment a check starts.")}</p>
+        <button id="idleReal" class="wide">⭐ ${T("Explore a real incident in 3D")}</button>
       </section>`;
+    document.getElementById("idleReal")!.addEventListener("click", () => showReal());
+    diagramWrap.hidden = !showingReal;
     bottom.innerHTML = renderFeed();
     bindCommon();
     return;
@@ -378,6 +468,7 @@ function onIncident(inc: Incident, alert?: { caption?: string; audio?: string; s
   seenStage.set(inc.id, inc.stage);
 
   if (prev === undefined) {
+    showingReal = false; // a new live check takes over the 3D view
     viewingId = null;
     diagramKey = "";
     banner = { text: tr(inc.headline, prefs.lang), until: Date.now() + 6000 };
