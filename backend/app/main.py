@@ -18,7 +18,7 @@ from fastapi.staticfiles import StaticFiles  # noqa: E402
 from pydantic import BaseModel  # noqa: E402
 
 from . import mistral_ai, simulator  # noqa: E402
-from .pipeline import handle_text  # noqa: E402
+from .pipeline import apply_vision, handle_text  # noqa: E402
 from .state import hub  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
@@ -39,6 +39,11 @@ class TranslateIn(BaseModel):
     texts: list[str]
 
 
+class FrameIn(BaseModel):
+    image: str  # data URL (image/jpeg or image/png)
+    video_t: float | None = None
+
+
 class SimIn(BaseModel):
     speed: float = 1.0
 
@@ -46,7 +51,8 @@ class SimIn(BaseModel):
 @app.get("/api/health")
 async def health() -> dict:
     return {"ok": True, "mistral": mistral_ai.client() is not None,
-            "chat_model": mistral_ai.CHAT_MODEL, "stt_model": mistral_ai.STT_MODEL}
+            "chat_model": mistral_ai.CHAT_MODEL, "stt_model": mistral_ai.STT_MODEL,
+            "vision_model": mistral_ai.VISION_MODEL}
 
 
 @app.get("/api/state")
@@ -59,8 +65,14 @@ async def commentary(body: TextIn) -> dict:
     return await handle_text(body.text, source="typed")
 
 
+@app.post("/api/notify")
+async def notify(body: TextIn) -> dict:
+    """Push notifications / live event feeds (e.g. "VAR check: possible penalty, Fulham 63'")."""
+    return await handle_text(body.text, source="notification")
+
+
 @app.post("/api/transcribe")
-async def transcribe(file: UploadFile) -> dict:
+async def transcribe(file: UploadFile, source: str = "commentary") -> dict:
     audio = await file.read()
     if not audio:
         raise HTTPException(400, "empty audio")
@@ -68,8 +80,21 @@ async def transcribe(file: UploadFile) -> dict:
         text = await mistral_ai.transcribe(audio, file.filename or "clip.webm", file.content_type)
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(502, f"transcription failed: {exc}") from exc
-    result = await handle_text(text, source="voxtral") if text else {"action": "ignore"}
+    # Voxtral returns little or nothing for silence or crowd noise; skip those chunks.
+    if len(text.split()) < 3:
+        return {"text": text, "action": "ignore"}
+    result = await handle_text(text, source=source)
     return {"text": text, **result}
+
+
+@app.post("/api/vision")
+async def vision(body: FrameIn) -> dict:
+    """A frame from the incident clip -> Mistral vision -> rebuilt 3D scene."""
+    if not body.image.startswith("data:image/"):
+        raise HTTPException(400, "expected an image data URL")
+    if len(body.image) > 8_000_000:
+        raise HTTPException(413, "frame too large")
+    return await apply_vision(body.image, body.video_t)
 
 
 @app.post("/api/poll/{iid}")

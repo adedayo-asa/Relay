@@ -14,6 +14,7 @@ import re
 
 from mistralai.client import Mistral
 
+from .scene import ACTIONS, ZONE_GUIDE
 from .templates import CHECKLISTS, INCIDENT_TYPES
 
 log = logging.getLogger("relay.mistral")
@@ -95,10 +96,12 @@ Return ONLY a JSON object with these keys:
 - "decision_option": for decisions, the index (0 or 1) into the poll options: 0 = the call in the first option stands
 - "caption": one short sentence for live captions, plain English, max 14 words
 - "audio": one short sentence for a screen-reader / audio update, max 18 words, never says "look at"
-Never invent facts that are not in the text. If unsure, prefer "ignore" or null fields."""
+- "adds_detail": true if the text adds new detail about HOW or WHERE the incident happened
+Use the recent commentary to fill in team, player, defender and zone when the new text refers back
+to them ("he", "the challenge", "that one"). Never invent facts that are not in the text. If unsure, prefer "ignore" or null fields."""
 
 
-async def interpret(text: str, active: dict | None) -> dict:
+async def interpret(text: str, active: dict | None, recent: list[str] | None = None) -> dict:
     context = "No VAR check is currently active."
     if active:
         context = (
@@ -106,26 +109,40 @@ async def interpret(text: str, active: dict | None) -> dict:
             f"Checklist questions: {json.dumps(active['checklist'])}\n"
             f"Poll options: {json.dumps(active['poll_options'])}"
         )
-    result = await _json_chat(INTERPRET_SYSTEM, f"{context}\n\nNew text:\n\"\"\"{text}\"\"\"")
+    history = "\n".join(f"- {line}" for line in (recent or [])) or "(nothing yet)"
+    result = await _json_chat(
+        INTERPRET_SYSTEM,
+        f"{context}\n\nCommentary from the last ~45 seconds (oldest first), for context only:\n{history}"
+        f"\n\nNew text to classify:\n\"\"\"{text}\"\"\"",
+    )
     if result is None:
-        result = heuristic_interpret(text, active)
+        result = heuristic_interpret(text, active, recent or [])
         result["_source"] = "fallback"
     else:
         result["_source"] = "mistral"
     return result
 
 
-def heuristic_interpret(text: str, active: dict | None) -> dict:
+def heuristic_interpret(text: str, active: dict | None, recent: list[str] | None = None) -> dict:
     t = text.lower()
+    ctx = " ".join(recent or []).lower() + " " + t
     out: dict = {"action": "ignore", "confirmed": [], "ruled_out": [], "stage": None,
                  "decision": None, "decision_option": None, "zone": None,
                  "team": None, "player": None, "defender": None, "minute": None}
     m = re.search(r"(\d{1,3})(?:st|nd|rd|th)?\s*min", t)
     if m:
         out["minute"] = int(m.group(1))
-    for kw in ("edge of the box", "left side", "right side", "six-yard", "penalty spot"):
-        if kw in t:
-            out["zone"] = kw
+    zone_bits = [kw for kw in ("edge of the box", "six-yard", "penalty spot", "wing", "in the box")
+                 if kw in ctx]
+    side = "left" if "left" in ctx else "right" if "right" in ctx else ""
+    if zone_bits or side:
+        out["zone"] = " ".join(filter(None, [zone_bits[-1] if zone_bits else "", side]))
+    nums = list(dict.fromkeys(re.findall(r"number (\d{1,2})", ctx)))
+    if nums:
+        out["player"] = nums[0]
+        out["defender"] = nums[1] if len(nums) > 1 else None
+    if "fulham" in ctx:
+        out["team"] = "Fulham"
     itype = None
     if "offside" in t:
         itype = "offside"
@@ -170,45 +187,57 @@ def heuristic_interpret(text: str, active: dict | None) -> dict:
 
 
 # ------------------------------------------------------------ enrichment
-ENRICH_SYSTEM = """You write accessible descriptions of a football incident that is under VAR review.
-The audience: deaf fans (captions), blind fans (audio description), neurodivergent fans
-(easy-read, calm, literal language) and fans in the stadium who cannot see TV replays.
+ENRICH_SYSTEM = f"""You reconstruct a football incident under VAR review for an accessibility app, from live
+commentary. Audience: deaf fans (captions), blind fans (audio description), neurodivergent fans (easy-read,
+calm, literal language) and fans in the stadium who cannot see TV replays.
 
-You are given the incident facts and the illustrative replay timeline. Return ONLY JSON:
-- "headline": max 8 words, e.g. "VAR checking possible penalty for Fulham"
-- "what_happened": 1-2 plain sentences of what the replay shows. Only use the given facts.
-- "audio_description": 2-4 short sentences describing the replay spatially for a blind fan
-   (who, from which side, where on the pitch, what contact), in present tense.
-- "easy_read": max 3 very short literal sentences. No idioms, no jargon. Explain what VAR is checking.
-- "captions": list of {"t": seconds, "text": max 8 words} timed to the replay (3-5 items),
-   one of them at the key moment.
-- "focus_x", "focus_y": where the key moment happens on a 120x80 pitch (x=120 is the goal
-   being attacked; penalty box is x>=102 and 18<=y<=62). Use the zone if given.
-- "checklist": the checklist questions you were given, reworded only if needed for this incident.
-Do not claim a decision. Say clearly this is a reconstruction where relevant."""
+SCENE GUIDELINES (follow strictly):
+- Describe positions ONLY with these named zones (attacking team attacks towards the goal; "left" is the
+  attacking team's left): {ZONE_GUIDE}
+- Actions must be one of: {", ".join(ACTIONS)}
+- Use the WHOLE commentary history: earlier lines usually say where the move started and who was involved.
+- Respect football rules: a penalty foul happens inside the box (box_*, six_yard_*, penalty_spot, box_edge_*);
+  a wing is outside the box. If commentary is vague or contradictory, choose the most plausible zone AND
+  add a plain-English note to "assumptions" saying what you assumed and why.
+- 2 to 4 actors: the players directly involved (attacker, defender, goalkeeper if relevant).
+- Never invent names, numbers or details not in the commentary. Use null when unknown.
+
+Return ONLY JSON:
+{{
+ "key_zone": zone where the key moment happens,
+ "actors": [{{"role": "attacker"|"defender"|"goalkeeper", "team": str|null, "shirt": str|null,
+              "name": str|null, "start_zone": zone|null, "key_zone": zone|null, "action": action}}],
+ "ball": {{"start_zone": zone|null, "key_zone": zone|null, "end_zone": zone|null}},
+ "assumptions": [short plain sentences],
+ "confidence": "low"|"medium"|"high",
+ "headline": max 8 words, e.g. "VAR checking possible penalty for Fulham",
+ "what_happened": 1-2 plain sentences of what happened, from the commentary only,
+ "audio_description": 2-4 short present-tense sentences describing the incident spatially for a blind fan (who, from which side, where on the pitch, what contact),
+ "easy_read": max 3 very short literal sentences, no idioms, explaining what VAR is checking,
+ "captions": 3-5 items {{"t": seconds, "text": max 8 words}} timed to a 5 second replay with the key
+             moment at 2.8 seconds
+}}
+Do not claim a decision unless the commentary states it."""
 
 
-async def enrich(incident: dict) -> dict | None:
+async def enrich(incident: dict, recent: list[str]) -> dict | None:
     facts = {k: incident.get(k) for k in ("incident_type", "team", "player", "defender", "minute", "zone")}
-    facts["source_text"] = incident.get("source_text")
-    scene = incident["scene"]
+    history = "\n".join(f"- {line}" for line in recent) or "(none)"
     user = (
-        f"Facts: {json.dumps(facts)}\n"
-        f"Checklist: {json.dumps(CHECKLISTS.get(incident['incident_type'], []))}\n"
-        f"Replay length {scene['duration']}s, key moment at {scene['key_moment']}s, "
-        f"overlay {scene['overlay']['type']}."
+        f"Incident type: {incident['incident_type']}\nKnown facts: {json.dumps(facts)}\n"
+        f"Checklist being reviewed: {json.dumps(CHECKLISTS.get(incident['incident_type'], []))}\n\n"
+        f"Commentary and notifications, oldest first:\n{history}"
     )
-    return await _json_chat(ENRICH_SYSTEM, user, temperature=0.4)
+    return await _json_chat(ENRICH_SYSTEM, user, temperature=0.3)
 
 
 def fallback_enrich(incident: dict) -> dict:
     kind = incident["incident_type"].replace("_", " ")
     team = incident.get("team") or "the attacking team"
     who = incident.get("player") or "the attacker"
-    km = incident["scene"]["key_moment"]
     return {
         "headline": f"VAR checking possible {kind}",
-        "what_happened": f"VAR is reviewing a possible {kind} for {team}. This replay is a reconstruction.",
+        "what_happened": f"VAR is reviewing a possible {kind} for {team}.",
         "audio_description": (
             f"{who.capitalize()} carries the ball towards goal. A defender closes in. "
             f"The key moment happens near the penalty area."
@@ -216,8 +245,8 @@ def fallback_enrich(incident: dict) -> dict:
         "easy_read": f"The referee's team is checking a video. They are checking a possible {kind}. You do not need to do anything.",
         "captions": [
             {"t": 0.2, "text": f"{incident.get('team')} attack" if incident.get("team") else "Attack builds"},
-            {"t": km, "text": "Key moment"},
-            {"t": km + 1.0, "text": "VAR is checking this"},
+            {"t": 2.8, "text": "Key moment"},
+            {"t": 3.8, "text": "VAR is checking this"},
         ],
     }
 
@@ -240,3 +269,65 @@ async def translate(texts: list[str], lang: str) -> list[str]:
             for src, dst in zip(missing, out):
                 _translation_cache[(lang, src)] = dst
     return [_translation_cache.get((lang, t), t) for t in texts]
+
+
+# ------------------------------------------------------------ vision (video frame -> scene)
+VISION_MODEL = os.getenv("MISTRAL_VISION_MODEL", "mistral-medium-latest")
+
+VISION_SYSTEM = f"""You look at ONE frame of football video at the key moment of an incident and describe it
+so a 3D reconstruction can be built for fans who cannot see the replay.
+
+Read the pitch markings (penalty box, six-yard box, D, penalty spot, halfway line, touchlines) to work out WHERE
+the incident is. Work out which goal is being attacked, then describe positions from the ATTACKING team's
+point of view ("left" = the attacking team's left as they face the goal they attack).
+Orientation help for a broadcast or overhead view: if the attacked goal is on the RIGHT of the image, the
+attacking team's left is the TOP (far side) of the image; if the goal is on the LEFT, their left is the
+BOTTOM (near side). Use the box lines precisely: on or just inside the box line is box_edge_*.
+Give each actor their own zone; if two players are together, they can share one.
+
+Use ONLY these named zones: {ZONE_GUIDE}
+Actions: {", ".join(ACTIONS)}
+
+Return ONLY JSON:
+{{
+ "incident_type": one of {INCIDENT_TYPES} (best guess from what is visible),
+ "attacking_kit": short colour description or null, "defending_kit": short colour description or null,
+ "key_zone": zone where the key moment is happening,
+ "actors": [{{"role": "attacker"|"defender"|"goalkeeper", "team": null, "shirt": visible number or null,
+              "name": null, "start_zone": null, "key_zone": zone, "action": action}}]  (2-4 players directly involved),
+ "ball": {{"start_zone": null, "key_zone": zone|null, "end_zone": null}},
+ "players_visible": integer,
+ "what_happened": 1-2 plain sentences describing only what is visible in the frame,
+ "audio_description": 2-3 short present-tense sentences describing the frame spatially for a blind fan,
+ "assumptions": [plain sentences about anything you could not see clearly, e.g. "Box line hidden by players"],
+ "confidence": "low"|"medium"|"high"
+}}
+Never invent shirt numbers you cannot read. Use plain words in assumptions, not zone ids."""
+
+
+async def vision_spec(image_data_url: str, context: list[str]) -> dict | None:
+    c = client()
+    if c is None:
+        return None
+    history = "\n".join(f"- {line}" for line in context) or "(none)"
+    try:
+        resp = await c.chat.complete_async(
+            model=VISION_MODEL,
+            messages=[
+                {"role": "system", "content": VISION_SYSTEM},
+                {"role": "user", "content": [
+                    {"type": "text", "text": f"Recent commentary, for context:\n{history}\n\nThe frame:"},
+                    {"type": "image_url", "image_url": {"url": image_data_url}},
+                ]},
+            ],
+            response_format={"type": "json_object"},
+            temperature=0.2,
+            timeout_ms=30000,
+        )
+        content = resp.choices[0].message.content
+        if isinstance(content, list):
+            content = "".join(getattr(ch, "text", "") for ch in content)
+        return json.loads(content)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Mistral vision failed: %s", exc)
+        return None

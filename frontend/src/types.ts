@@ -11,6 +11,11 @@ export interface ScenePlayer {
   team: "attack" | "defence";
   label: string;
   key: boolean;
+  keeper?: boolean;
+  name?: string | null;
+  action?: string;
+  after?: string | null;
+  action_t?: number;
   path: PathPoint[];
 }
 
@@ -22,6 +27,9 @@ export interface Scene {
   focus: { x: number; y: number };
   overlay: { type: "contact" | "offside_line" | "goal_line"; x: number; y: number; label?: string };
   accuracy: "illustrative" | "data";
+  based_on?: string;
+  assumptions?: string[];
+  confidence?: "low" | "medium" | "high";
 }
 
 export interface Incident {

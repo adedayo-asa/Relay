@@ -1,6 +1,7 @@
 import "./style.css";
 import { HAPTICS, LANGUAGES, announce, buzz, loadPrefs, savePrefs, speak, tr, translateMany } from "./a11y";
-import { Replay } from "./replay";
+import { renderDiagram, zoneName } from "./diagram";
+import { RULES, ruleStrings } from "./rules";
 import type { FeedLine, Incident, Prefs, Stage } from "./types";
 
 // ------------------------------------------------------------------ state
@@ -11,11 +12,9 @@ let viewingId: string | null = null; // incident the fan picked from history
 let settingsOpen = !prefs.onboarded;
 let connected = false;
 let banner: { text: string; until: number } | null = null;
-let calmApplied: boolean | null = null;
 const seenStage = new Map<string, Stage>();
 const voted: Record<string, string> = JSON.parse(localStorage.getItem("relay.voted") || "{}");
-const presenter = new URLSearchParams(location.search).has("presenter");
-
+const ops = new URLSearchParams(location.search).has("ops");
 const STAGES: { id: Stage; label: string }[] = [
   { id: "check", label: "VAR check" },
   { id: "on_field_review", label: "Review advised" },
@@ -33,7 +32,14 @@ const UI = [
   "What would you give?", "Thanks, your vote is in", "Fans in the ground voted", "Decision", "Earlier today",
   "Checks like this usually take about", "seconds", "elapsed", "Decision coming soon. The crowd may get loud.",
   "In simple words", "What the commentary said", "Confirmed", "Ruled out", "Still checking", "Back to live",
-  "VAR check", "Review advised", "Ref at monitor", "Building the replay…",
+  "VAR check", "Review advised", "Ref at monitor", "Building the replay from the commentary…",
+  "How this replay was built", "Assumed", "Confidence: low", "Confidence: medium", "Confidence: high",
+  "Built by Mistral from the last 45 seconds of commentary and notifications.",
+  "How this diagram was made", "Describe the incident", "The rule in 10 seconds", "Where", "Play again",
+  "Attacking team", "Defending team", "Where VAR is looking", "Diagram of the incident", "goes down",
+  "Offside line (second-last defender)", "Goal line", "dribbles", "runs", "passes", "crosses", "shoots",
+  "heads", "tackles", "slide tackle", "ball hits arm", "blocks", "saves", "pushes", "pulls",
+  ...ruleStrings(),
 ];
 
 const esc = (s: unknown) =>
@@ -52,35 +58,40 @@ app.innerHTML = `
   </header>
   <main id="main" tabindex="-1">
     <div id="top"></div>
-    <section id="replayWrap" class="replay-wrap" hidden>
-      <div id="replayHost" class="replay-host" aria-hidden="true"></div>
-      <div id="badge" class="badge"></div>
-      <div id="caption" class="caption" aria-hidden="true"></div>
+    <section id="diagramWrap" class="card diagram-wrap" hidden>
+      <div class="dhead"><h2 id="dZone"></h2><button id="dReplay" class="ghost">↻ <span id="dReplayLbl"></span></button></div>
+      <div id="diagramHost"></div>
+      <div class="legend" aria-hidden="true"><span class="lg att"></span><span id="lgAtt"></span><span class="lg def"></span><span id="lgDef"></span><span class="lg zone"></span><span id="lgZone"></span></div>
     </section>
     <div id="bottom"></div>
   </main>
-  ${presenter ? `<aside id="presenter" class="presenter"></aside>` : ""}
+  ${ops ? `<aside id="presenter" class="presenter"></aside>` : ""}
 `;
 const top = document.getElementById("top")!;
 const bottom = document.getElementById("bottom")!;
-const replayWrap = document.getElementById("replayWrap")!;
-const captionEl = document.getElementById("caption")!;
-const badgeEl = document.getElementById("badge")!;
+const diagramWrap = document.getElementById("diagramWrap")!;
+const diagramHost = document.getElementById("diagramHost")!;
+let diagramKey = "";
 
-const replay = new Replay(document.getElementById("replayHost")!);
-replay.onTime = (t, scene) => {
+function updateDiagram(inc: Incident, force = false) {
+  const animate = !prefs.calm && !matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const k = JSON.stringify([inc.id, inc.scene, prefs.lang, animate, tr("goes down", prefs.lang)]);
+  if (!force && k === diagramKey) return;
+  diagramKey = k;
+  diagramHost.innerHTML = renderDiagram(inc, { animate, tr: (x) => tr(x, prefs.lang) });
+  const zone = zoneName((inc as any).spec?.key_zone);
+  document.getElementById("dZone")!.textContent = zone ? `${tr("Where", prefs.lang)}: ${tr(zone, prefs.lang)}` : tr("Where", prefs.lang);
+  document.getElementById("dReplayLbl")!.textContent = tr("Play again", prefs.lang);
+  document.getElementById("lgAtt")!.textContent = tr(inc.team ? `${inc.team} (attacking)` : "Attacking team", prefs.lang);
+  document.getElementById("lgDef")!.textContent = tr("Defending team", prefs.lang);
+  document.getElementById("lgZone")!.textContent = tr("Where VAR is looking", prefs.lang);
+}
+
+document.getElementById("dReplay")!.addEventListener("click", () => {
   const inc = current();
-  if (!inc || !prefs.captions) {
-    captionEl.textContent = "";
-    return;
-  }
-  let text = "";
-  for (const c of inc.captions) if (c.t <= t) text = c.text;
-  if (inc.decision && t >= scene.key_moment + 0.8) text = `Decision: ${inc.decision.text}`;
-  captionEl.textContent = tr(text, prefs.lang);
-};
+  if (inc) updateDiagram(inc, true);
+});
 
-// ------------------------------------------------------------------ helpers
 function current(): Incident | null {
   if (viewingId) return incidents.find((i) => i.id === viewingId) ?? null;
   const active = [...incidents].reverse().find((i) => i.stage !== "decision");
@@ -94,7 +105,8 @@ function stageIndex(s: Stage) {
 function incidentStrings(inc: Incident): string[] {
   return [
     inc.headline, inc.what_happened, inc.easy_read, inc.audio_description ?? "", inc.last_caption ?? "",
-    inc.decision?.text ?? "", ...inc.checklist, ...inc.poll_options, ...inc.captions.map((c) => c.text),
+    inc.decision?.text ?? "", inc.scene.based_on ?? "", zoneName((inc as any).spec?.key_zone),
+    inc.team ? `${inc.team} (attacking)` : "", ...(inc.scene.assumptions ?? []), ...inc.checklist, ...inc.poll_options, ...inc.captions.map((c) => c.text),
   ].filter(Boolean);
 }
 
@@ -118,6 +130,10 @@ async function shout(text: string, urgent = false) {
 
 // ------------------------------------------------------------------ render
 function render() {
+  renderInner();
+}
+
+function renderInner() {
   document.documentElement.lang = prefs.lang;
   document.documentElement.dir = prefs.lang === "ar" ? "rtl" : "ltr";
   document.body.classList.toggle("calm", prefs.calm);
@@ -126,7 +142,7 @@ function render() {
   conn.className = `conn ${connected ? "on" : "off"}`;
 
   if (settingsOpen) {
-    replayWrap.hidden = true;
+    diagramWrap.hidden = true;
     bottom.innerHTML = "";
     top.innerHTML = renderSettings();
     bindSettings();
@@ -135,7 +151,7 @@ function render() {
 
   const inc = current();
   if (!inc) {
-    replayWrap.hidden = true;
+    diagramWrap.hidden = true;
     top.innerHTML = `
       ${renderBanner()}
       <section class="card idle">
@@ -148,13 +164,8 @@ function render() {
     return;
   }
 
-  replay.load(inc.scene);
-  if (calmApplied !== prefs.calm) {
-    replay.speed = prefs.calm ? 0.5 : 1;
-    calmApplied = prefs.calm;
-  }
-  replayWrap.hidden = false;
-  badgeEl.textContent = tr(inc.scene.accuracy === "data" ? "Data-accurate" : "Illustrative reconstruction", prefs.lang);
+  diagramWrap.hidden = false;
+  updateDiagram(inc);
 
   const si = stageIndex(inc.stage);
   const decided = !!inc.decision;
@@ -179,14 +190,9 @@ function render() {
     </section>`;
 
   bottom.innerHTML = `
-    <div class="controls" role="group" aria-label="${T("Replay")}">
-      <button id="rPlay">${replay.playing ? "❚❚" : "▶"} ${T("Replay")}</button>
-      <button id="rSlow" aria-pressed="${replay.speed < 1}">🐢 ${T("Slow")}</button>
-      <button id="rView">${T(replay.view === "top" ? "Broadcast view" : "Top view")}</button>
-    </div>
     <section class="card">
       <p class="what">${esc(tr(inc.what_happened, prefs.lang))}</p>
-      ${inc.audio_description ? `<button class="wide" id="describe">🔈 ${T("Describe the replay")}</button>
+      ${inc.audio_description ? `<button class="wide" id="describe">🔈 ${T("Describe the incident")}</button>
         <p class="sr-only">${esc(tr(inc.audio_description, prefs.lang))}</p>` : ""}
     </section>
     ${prefs.calm || prefs.audio ? `<section class="card easy"><h2>${T("In simple words")}</h2><p>${esc(tr(inc.easy_read, prefs.lang))}</p></section>` : ""}
@@ -201,11 +207,36 @@ function render() {
         }).join("")}
       </ul>
     </section>
+    ${renderRule(inc)}
     ${renderPoll(inc)}
+    ${renderBuilt(inc)}
     ${renderFeed()}
     ${renderHistory()}`;
   bindCommon();
   bindIncident(inc);
+}
+
+function renderRule(inc: Incident) {
+  const r = RULES[inc.incident_type];
+  if (!r) return "";
+  return `<section class="card rule">
+    <h2>⚖️ ${T("The rule in 10 seconds")}</h2>
+    <h3>${T(r.title)}</h3>
+    <div class="rule-svg">${r.svg}</div>
+    <ol>${r.points.map((pt) => `<li>${T(pt)}</li>`).join("")}</ol>
+  </section>`;
+}
+
+function renderBuilt(inc: Incident) {
+  const sc = inc.scene;
+  const notes = sc.assumptions ?? [];
+  return `<details class="card built" ${notes.length ? "open" : ""}>
+    <summary>${T("How this diagram was made")} · <span class="conf ${esc(sc.confidence)}">${T(`Confidence: ${sc.confidence ?? "medium"}`)}</span></summary>
+    <ul>
+      ${sc.based_on ? `<li>${esc(tr(sc.based_on, prefs.lang))}</li>` : ""}
+      ${notes.map((n) => `<li>${T("Assumed")}: ${esc(tr(n, prefs.lang))}</li>`).join("")}
+      <li>${T("Built by Mistral from the last 45 seconds of commentary and notifications.")}</li>
+    </ul></details>`;
 }
 
 function renderBanner() {
@@ -293,7 +324,7 @@ function bindCommon() {
   document.querySelectorAll<HTMLButtonElement>("[data-view]").forEach((b) =>
     b.addEventListener("click", () => {
       viewingId = b.dataset.view!;
-      replay.restart();
+      diagramKey = "";
       ensureTranslated();
       render();
     }),
@@ -305,21 +336,7 @@ function bindCommon() {
 }
 
 function bindIncident(inc: Incident) {
-  document.getElementById("rPlay")!.addEventListener("click", () => {
-    if (replay.playing) replay.playing = false;
-    else replay.playing = true;
-    render();
-  });
-  document.getElementById("rSlow")!.addEventListener("click", () => {
-    replay.speed = replay.speed < 1 ? 1 : prefs.calm ? 0.25 : 0.4;
-    render();
-  });
-  document.getElementById("rView")!.addEventListener("click", () => {
-    replay.view = replay.view === "top" ? "broadcast" : "top";
-    render();
-  });
   document.getElementById("describe")?.addEventListener("click", () => {
-    replay.restart();
     speak({ ...prefs, audio: true }, tr(inc.audio_description ?? "", prefs.lang), true);
   });
   document.querySelectorAll<HTMLButtonElement>("[data-vote]").forEach((b) =>
@@ -362,7 +379,7 @@ function onIncident(inc: Incident, alert?: { caption?: string; audio?: string; s
 
   if (prev === undefined) {
     viewingId = null;
-    replay.restart();
+    diagramKey = "";
     banner = { text: tr(inc.headline, prefs.lang), until: Date.now() + 6000 };
     buzz(prefs, HAPTICS.newCheck);
     shout(inc.headline, true);
@@ -425,68 +442,94 @@ function connect() {
   };
 }
 
-// ------------------------------------------------------------------ presenter panel (?presenter)
-async function setupPresenter() {
+// ------------------------------------------------------------------ ops page (?ops)
+// Not for fans or broadcasters. In the real setup a source device sits on the broadcast or
+// radio commentary feed and listens continuously; nobody presses anything during the match.
+async function setupOps() {
   const el = document.getElementById("presenter");
   if (!el) return;
   const health = await fetch("/api/health").then((r) => r.json()).catch(() => null);
   el.innerHTML = `
-    <h2>Presenter</h2>
+    <h2>Ops · source device</h2>
     <p class="muted">Mistral: ${health?.mistral ? `✅ ${esc(health.chat_model)} + ${esc(health.stt_model)}` : "⚠️ no key, using fallback"}</p>
-    <textarea id="pText" rows="3" placeholder="Type commentary, e.g. VAR are checking a possible penalty for Fulham"></textarea>
-    <div class="row"><button id="pSend">Send text</button><button id="pMic">🎙 Record (Voxtral)</button></div>
-    <div class="row"><button id="pSim">▶ Demo match</button><button id="pReset">Reset</button></div>
-    <p id="pOut" class="muted"></p>`;
-  const out = el.querySelector("#pOut")!;
+    <button id="pListen" class="primary wide">🎧 Start listening to commentary</button>
+    <p class="muted">Sends the commentary audio to Voxtral in 6-second chunks, hands-free. Play the broadcast or radio near this device.</p>
+    <div class="row"><button id="pSim">▶ Backup demo match</button><button id="pReset">Reset</button></div>
+    <details><summary class="muted">Manual inputs (testing)</summary>
+      <textarea id="pText" rows="2" placeholder="Commentary line or notification text"></textarea>
+      <div class="row"><button id="pSend">Send as commentary</button><button id="pNotify">Send as notification</button></div>
+    </details>
+    <ol id="pLog" class="feed muted"></ol>`;
+  const log = (msg: string) => {
+    const li = document.createElement("li");
+    li.textContent = msg;
+    el.querySelector("#pLog")!.prepend(li);
+  };
   const post = (url: string, body?: unknown) =>
     fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined }).then((r) => r.json());
-  el.querySelector("#pSend")!.addEventListener("click", async () => {
-    const ta = el.querySelector<HTMLTextAreaElement>("#pText")!;
+  const ta = el.querySelector<HTMLTextAreaElement>("#pText")!;
+  const sendText = async (url: string) => {
     if (!ta.value.trim()) return;
-    out.textContent = "…";
-    const r = await post("/api/commentary", { text: ta.value });
-    out.textContent = `→ ${r.action} (${r.source})`;
+    const r = await post(url, { text: ta.value });
+    log(`“${ta.value}” → ${r.action} (${r.source})`);
     ta.value = "";
-  });
+  };
+  el.querySelector("#pSend")!.addEventListener("click", () => sendText("/api/commentary"));
+  el.querySelector("#pNotify")!.addEventListener("click", () => sendText("/api/notify"));
   el.querySelector("#pSim")!.addEventListener("click", async () => {
     const r = await post("/api/sim/start", { speed: 1 });
-    out.textContent = r.started ? "Demo match running" : "Already running";
+    log(r.started ? "Backup demo match running" : "Already running");
   });
   el.querySelector("#pReset")!.addEventListener("click", async () => {
     await post("/api/reset");
     viewingId = null;
     seenStage.clear();
-    out.textContent = "Reset";
+    log("Reset");
   });
 
-  let rec: MediaRecorder | null = null;
-  const mic = el.querySelector<HTMLButtonElement>("#pMic")!;
-  mic.addEventListener("click", async () => {
-    if (rec && rec.state === "recording") {
-      rec.stop();
-      return;
-    }
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  // Continuous listening: record back-to-back 6 s clips so each is a standalone file.
+  const btn = el.querySelector<HTMLButtonElement>("#pListen")!;
+  let stream: MediaStream | null = null;
+  let listening = false;
+  const recordChunk = () => {
+    if (!listening || !stream) return;
+    const rec = new MediaRecorder(stream);
     const chunks: Blob[] = [];
-    rec = new MediaRecorder(stream);
-    rec.ondataavailable = (e) => chunks.push(e.data);
+    rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
     rec.onstop = async () => {
-      stream.getTracks().forEach((t) => t.stop());
-      mic.textContent = "🎙 Record (Voxtral)";
-      out.textContent = "Transcribing with Voxtral…";
-      const type = rec!.mimeType || "audio/webm";
+      recordChunk(); // start the next clip immediately
+      const type = rec.mimeType || "audio/webm";
       const fd = new FormData();
       fd.append("file", new Blob(chunks, { type }), type.includes("mp4") ? "clip.mp4" : "clip.webm");
-      const r = await fetch("/api/transcribe", { method: "POST", body: fd }).then((r) => r.json());
-      out.textContent = r.text ? `“${r.text}” → ${r.action}` : `Error: ${r.detail ?? "no speech"}`;
+      try {
+        const r = await fetch("/api/transcribe?source=commentary", { method: "POST", body: fd }).then((r) => r.json());
+        if (r.text) log(`🎧 “${r.text}” → ${r.action}`);
+        else if (r.detail) log(`⚠️ ${r.detail}`);
+      } catch (err) {
+        log(`⚠️ ${err}`);
+      }
     };
     rec.start();
-    mic.textContent = "■ Stop & send";
-    out.textContent = "Recording… speak the commentary";
+    setTimeout(() => rec.state === "recording" && rec.stop(), 6000);
+  };
+  btn.addEventListener("click", async () => {
+    if (listening) {
+      listening = false;
+      stream?.getTracks().forEach((t) => t.stop());
+      stream = null;
+      btn.textContent = "🎧 Start listening to commentary";
+      log("Stopped listening");
+      return;
+    }
+    stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: true } });
+    listening = true;
+    btn.textContent = "■ Stop listening";
+    log("Listening… (Voxtral, 6 s chunks)");
+    recordChunk();
   });
 }
 
 render();
 connect();
-setupPresenter();
+setupOps();
 ensureTranslated();
